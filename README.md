@@ -1979,6 +1979,8 @@ endpoints:
 | `alerting.pushover.device`            | Device to send the message to (optional)<br/>See [devices](https://pushover.net/api#identifiers) for details                                                     | `""` (all devices)    |
 | `alerting.pushover.retry`             | How often (in seconds) to retry emergency-priority (priority 2) notifications (minimum: 30 seconds)<br/>See [priority](https://pushover.net/api#priority)        | `60`                  |
 | `alerting.pushover.expire`            | How long (in seconds) to continue retrying emergency-priority (priority 2) notifications (maximum: 10800 seconds)<br/>See [priority](https://pushover.net/api#priority) | `3600`                |
+| `alerting.pushover.cancel-on-resolved` | Cancel the retries of an emergency-priority (priority 2) notification through the [receipts API](https://pushover.net/api/receipts) when the alert is resolved, and before a reminder is sent. Requires `send-on-resolved` | `true` |
+| `alerting.pushover.tag-prefix`        | Prefix for the tag on emergency-priority notifications (`gatus-<prefix>-<endpoint key>`). Set it when several Gatus instances share one application token | `""` |
 | `alerting.pushover.default-alert`     | Default alert configuration. <br />See [Setting a default alert](#setting-a-default-alert)                                                                       | N/A                   |
 
 ```yaml

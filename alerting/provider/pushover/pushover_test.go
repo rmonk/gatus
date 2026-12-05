@@ -2,7 +2,9 @@ package pushover
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/TwiN/gatus/v5/alerting/alert"
@@ -221,19 +223,19 @@ func TestAlertProvider_buildRequestBody(t *testing.T) {
 			Resolved:     true,
 			ExpectedBody: "{\"token\":\"TokenWithLengthOf30Characters2\",\"user\":\"TokenWithLengthOf30Characters5\",\"title\":\"Gatus Notifications\",\"message\":\"An alert for \\u003cb\\u003eendpoint-name\\u003c/b\\u003e has been resolved after passing successfully 5 time(s) in a row with the following description: description-2\\n✅ - [CONNECTED] == true\\n✅ - [STATUS] == 200\",\"priority\":2,\"html\":1,\"ttl\":3600,\"retry\":60,\"expire\":3600}",
 		},
-        {
-            Name:       "with-device",
-            Provider:   AlertProvider{DefaultConfig: Config{ApplicationToken: "TokenWithLengthOf30Characters2", UserKey: "TokenWithLengthOf30Characters5", Title: "Gatus Notifications", Priority: 2, ResolvedPriority: 2, TTL: 3600, Device: "iphone15pro", Retry: 60, Expire: 3600}},
-            Alert:      alert.Alert{Description: &secondDescription, SuccessThreshold: 5, FailureThreshold: 3},
-            Resolved:   true,
-            ExpectedBody: "{\"token\":\"TokenWithLengthOf30Characters2\",\"user\":\"TokenWithLengthOf30Characters5\",\"title\":\"Gatus Notifications\",\"message\":\"An alert for \\u003cb\\u003eendpoint-name\\u003c/b\\u003e has been resolved after passing successfully 5 time(s) in a row with the following description: description-2\\n✅ - [CONNECTED] == true\\n✅ - [STATUS] == 200\",\"priority\":2,\"html\":1,\"ttl\":3600,\"device\":\"iphone15pro\",\"retry\":60,\"expire\":3600}",
-        },
+		{
+			Name:         "with-device",
+			Provider:     AlertProvider{DefaultConfig: Config{ApplicationToken: "TokenWithLengthOf30Characters2", UserKey: "TokenWithLengthOf30Characters5", Title: "Gatus Notifications", Priority: 2, ResolvedPriority: 2, TTL: 3600, Device: "iphone15pro", Retry: 60, Expire: 3600}},
+			Alert:        alert.Alert{Description: &secondDescription, SuccessThreshold: 5, FailureThreshold: 3},
+			Resolved:     true,
+			ExpectedBody: "{\"token\":\"TokenWithLengthOf30Characters2\",\"user\":\"TokenWithLengthOf30Characters5\",\"title\":\"Gatus Notifications\",\"message\":\"An alert for \\u003cb\\u003eendpoint-name\\u003c/b\\u003e has been resolved after passing successfully 5 time(s) in a row with the following description: description-2\\n✅ - [CONNECTED] == true\\n✅ - [STATUS] == 200\",\"priority\":2,\"html\":1,\"ttl\":3600,\"device\":\"iphone15pro\",\"retry\":60,\"expire\":3600}",
+		},
 		{
 			Name:         "priority-2-with-retry-expire",
 			Provider:     AlertProvider{DefaultConfig: Config{ApplicationToken: "TokenWithLengthOf30Characters1", UserKey: "TokenWithLengthOf30Characters4", Priority: 2, Retry: 60, Expire: 3600}},
 			Alert:        alert.Alert{Description: &firstDescription, SuccessThreshold: 5, FailureThreshold: 3},
 			Resolved:     false,
-			ExpectedBody: "{\"token\":\"TokenWithLengthOf30Characters1\",\"user\":\"TokenWithLengthOf30Characters4\",\"title\":\"Gatus: endpoint-name\",\"message\":\"An alert for \\u003cb\\u003eendpoint-name\\u003c/b\\u003e has been triggered due to having failed 3 time(s) in a row with the following description: description-1\\n❌ - [CONNECTED] == true\\n❌ - [STATUS] == 200\",\"priority\":2,\"html\":1,\"retry\":60,\"expire\":3600}",
+			ExpectedBody: "{\"token\":\"TokenWithLengthOf30Characters1\",\"user\":\"TokenWithLengthOf30Characters4\",\"title\":\"Gatus: endpoint-name\",\"message\":\"An alert for \\u003cb\\u003eendpoint-name\\u003c/b\\u003e has been triggered due to having failed 3 time(s) in a row with the following description: description-1\\n❌ - [CONNECTED] == true\\n❌ - [STATUS] == 200\",\"priority\":2,\"html\":1,\"retry\":60,\"expire\":3600,\"tags\":\"gatus-_endpoint-name\"}",
 		},
 	}
 	for _, scenario := range scenarios {
@@ -312,6 +314,123 @@ func TestAlertProvider_GetConfig(t *testing.T) {
 			// Test ValidateOverrides as well, since it really just calls GetConfig
 			if err = scenario.Provider.ValidateOverrides(scenario.InputGroup, &scenario.InputAlert); err != nil {
 				t.Errorf("unexpected error: %s", err)
+			}
+		})
+	}
+}
+
+func TestAlertProvider_SendEmergencyCancel(t *testing.T) {
+	defer client.InjectHTTPClient(nil)
+	const token = "aTokenWithLengthOf30characters"
+	const receipt = "rReceiptWithLengthOf30chars123"
+	disabled := false
+	sendOnResolved := true
+	scenarios := []struct {
+		Name               string
+		Config             Config
+		ResolveKey         string
+		Resolved           bool
+		CancelStatus       int
+		ExpectedPaths      []string
+		ExpectedResolveKey string
+		ExpectedTags       string
+	}{
+		{
+			Name:               "triggered-stores-receipt",
+			Config:             Config{ApplicationToken: token, UserKey: token, Priority: 2, TagPrefix: "home"},
+			Resolved:           false,
+			ExpectedPaths:      []string{"/1/messages.json"},
+			ExpectedResolveKey: receipt,
+			ExpectedTags:       "gatus-home-core_endpoint-name",
+		},
+		{
+			Name:               "reminder-cancels-previous-receipt",
+			Config:             Config{ApplicationToken: token, UserKey: token, Priority: 2},
+			ResolveKey:         "rOldReceipt",
+			Resolved:           false,
+			ExpectedPaths:      []string{"/1/receipts/rOldReceipt/cancel.json", "/1/messages.json"},
+			ExpectedResolveKey: receipt,
+			ExpectedTags:       "gatus-core_endpoint-name",
+		},
+		{
+			Name:               "resolved-cancels-by-receipt",
+			Config:             Config{ApplicationToken: token, UserKey: token, Priority: 2, ResolvedPriority: -1},
+			ResolveKey:         "rOldReceipt",
+			Resolved:           true,
+			ExpectedPaths:      []string{"/1/receipts/rOldReceipt/cancel.json", "/1/messages.json"},
+			ExpectedResolveKey: "",
+		},
+		{
+			Name:               "resolved-without-receipt-cancels-by-tag",
+			Config:             Config{ApplicationToken: token, UserKey: token, Priority: 2, TagPrefix: "home"},
+			Resolved:           true,
+			ExpectedPaths:      []string{"/1/receipts/cancel_by_tag/gatus-home-core_endpoint-name/cancel.json", "/1/messages.json"},
+			ExpectedResolveKey: "",
+		},
+		{
+			Name:               "resolved-cancel-failure-still-notifies",
+			Config:             Config{ApplicationToken: token, UserKey: token, Priority: 2},
+			ResolveKey:         "rOldReceipt",
+			Resolved:           true,
+			CancelStatus:       http.StatusBadRequest,
+			ExpectedPaths:      []string{"/1/receipts/rOldReceipt/cancel.json", "/1/messages.json"},
+			ExpectedResolveKey: "",
+		},
+		{
+			Name:          "cancel-on-resolved-disabled",
+			Config:        Config{ApplicationToken: token, UserKey: token, Priority: 2, CancelOnResolved: &disabled},
+			ResolveKey:    "",
+			Resolved:      true,
+			ExpectedPaths: []string{"/1/messages.json"},
+		},
+		{
+			Name:          "priority-1-unchanged",
+			Config:        Config{ApplicationToken: token, UserKey: token, Priority: 1},
+			Resolved:      false,
+			ExpectedPaths: []string{"/1/messages.json"},
+		},
+	}
+	for _, scenario := range scenarios {
+		t.Run(scenario.Name, func(t *testing.T) {
+			var paths []string
+			var tags string
+			client.InjectHTTPClient(&http.Client{Transport: test.MockRoundTripper(func(r *http.Request) *http.Response {
+				// The cancel_by_tag path is ".../cancel_by_tag/<tag>.json"; normalise it to make it easy to compare
+				path := r.URL.Path
+				if strings.Contains(path, "cancel_by_tag") {
+					path = strings.TrimSuffix(path, ".json") + "/cancel.json"
+				}
+				paths = append(paths, path)
+				if strings.Contains(r.URL.Path, "/receipts/") {
+					status := http.StatusOK
+					if scenario.CancelStatus != 0 {
+						status = scenario.CancelStatus
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"status":1}`))}
+				}
+				var body Body
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				tags = body.Tags
+				responseBody := `{"status":1,"request":"abc"}`
+				if body.Priority == 2 {
+					responseBody = `{"status":1,"request":"abc","receipt":"` + receipt + `"}`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(responseBody))}
+			})})
+			provider := AlertProvider{DefaultConfig: scenario.Config}
+			a := alert.Alert{SuccessThreshold: 1, FailureThreshold: 1, SendOnResolved: &sendOnResolved, ResolveKey: scenario.ResolveKey}
+			err := provider.Send(&endpoint.Endpoint{Name: "endpoint-name", Group: "core"}, &a, &endpoint.Result{}, scenario.Resolved)
+			if err != nil {
+				t.Fatal("expected no error, got", err.Error())
+			}
+			if strings.Join(paths, ",") != strings.Join(scenario.ExpectedPaths, ",") {
+				t.Errorf("expected requests to %v, got %v", scenario.ExpectedPaths, paths)
+			}
+			if a.ResolveKey != scenario.ExpectedResolveKey {
+				t.Errorf("expected ResolveKey %q, got %q", scenario.ExpectedResolveKey, a.ResolveKey)
+			}
+			if tags != scenario.ExpectedTags {
+				t.Errorf("expected tags %q, got %q", scenario.ExpectedTags, tags)
 			}
 		})
 	}
