@@ -18,6 +18,9 @@ on:
 jobs:
   publish-custom:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
